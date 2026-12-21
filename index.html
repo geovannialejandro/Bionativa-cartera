@@ -336,6 +336,48 @@
       .abono-monto.cargo { color: var(--danger); }
       .abono-monto.abono { color: var(--ok); }
 
+
+      /* ---------- Resumen inteligente (sin IA) ---------- */
+      .vistas { display: flex; gap: 8px; margin-top: 18px; }
+      .vista-btn {
+        flex: 1 1 0; min-height: 48px; padding: 10px 14px;
+        border-radius: 12px; border: 1.5px solid var(--line);
+        background: var(--surface); color: var(--ink-soft);
+        font: inherit; font-size: 15.5px; font-weight: 800; cursor: pointer;
+      }
+      .vista-btn[aria-pressed="true"] { background: var(--brand); border-color: var(--brand); color: #fff; }
+      @media (prefers-color-scheme: dark) { .vista-btn[aria-pressed="true"] { color: #12200f; } }
+      .resumen-inteligente { margin-top: 16px; display: grid; gap: 12px; }
+      .resumen-inteligente[hidden], .tools[hidden], .list[hidden], .respaldo[hidden], .fab[hidden] { display: none !important; }
+      .resumen-bloque {
+        background: var(--surface); border: 1px solid var(--line);
+        border-radius: var(--radius); padding: 16px; box-shadow: var(--shadow);
+      }
+      .resumen-bloque h2 {
+        font-family: "Source Serif 4", Georgia, serif;
+        font-size: 20px; line-height: 1.15; margin: 0 0 4px;
+      }
+      .resumen-ayuda { margin: 0 0 8px; font-size: 13.5px; color: var(--ink-soft); }
+      .resumen-fila {
+        display: flex; align-items: flex-start; justify-content: space-between;
+        gap: 12px; padding: 11px 0; border-bottom: 1px solid var(--line);
+      }
+      .resumen-fila:last-child { border-bottom: 0; padding-bottom: 2px; }
+      .resumen-nombre { font-weight: 800; overflow-wrap: anywhere; }
+      .resumen-detalle { font-size: 13.5px; color: var(--ink-soft); margin-top: 1px; overflow-wrap: anywhere; }
+      .resumen-monto {
+        flex: 0 0 auto; text-align: right; font-weight: 800;
+        font-variant-numeric: tabular-nums; white-space: nowrap;
+      }
+      .resumen-monto small { display: block; font-size: 11.5px; font-weight: 700; color: var(--ink-faint); }
+      .resumen-numero {
+        flex: 0 0 30px; width: 30px; height: 30px; border-radius: 50%;
+        display: grid; place-items: center; margin-top: 1px;
+        background: var(--brand-soft); color: var(--brand-deep);
+        font-size: 14px; font-weight: 800;
+      }
+      .resumen-vacio { margin: 6px 0 2px; color: var(--ink-soft); font-size: 14.5px; }
+
       /* ---------- Código de acceso ---------- */
       body.bloqueado { overflow: hidden; }
       .gate {
@@ -439,7 +481,13 @@
         <p class="sync" id="syncEstado"><span class="dot"></span><span id="syncTexto">Conectando con la nube…</span></p>
       </header>
 
-      <div class="tools">
+
+      <nav class="vistas" aria-label="Secciones de la cartera">
+        <button class="vista-btn" type="button" id="btnVistaClientes" aria-pressed="true">Clientes</button>
+        <button class="vista-btn" type="button" id="btnVistaResumen" aria-pressed="false">Resumen</button>
+      </nav>
+
+      <div class="tools" id="herramientasClientes">
         <div class="search">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
           <input id="buscador" type="search" inputmode="search" placeholder="Buscar por nombre o celular…" aria-label="Buscar por nombre o celular" />
@@ -454,7 +502,9 @@
       <main id="lista" class="list" aria-live="polite"></main>
       <div id="vacio"></div>
 
-      <section class="respaldo" aria-label="Respaldo de la cartera">
+      <section class="resumen-inteligente" id="vistaResumen" aria-label="Resumen inteligente de la cartera" hidden></section>
+
+      <section class="respaldo" id="respaldoCartera" aria-label="Respaldo de la cartera">
         <h2>Respaldo de tu cartera</h2>
         <p>Tu cartera vive en la nube y se comparte en vivo: lo que anota una, lo ve la otra al instante. Descarga una copia de vez en cuando como respaldo extra.</p>
         <div class="row-btns">
@@ -1010,6 +1060,166 @@
           toastTimer = setTimeout(function () { t.classList.remove("show"); }, 2400);
         }
 
+
+        /* ---------- Resumen inteligente (sin IA, solo reglas) ----------
+           Lee los mismos clientes ya cargados. Nunca suma saldos de
+           varios clientes: cada cantidad es de un solo cliente. */
+        var vistaActual = "clientes";
+
+        function diaNumero(iso) {
+          var p = String(iso || "").split("-");
+          if (p.length !== 3) return null;
+          var anio = parseInt(p[0], 10), mes = parseInt(p[1], 10), dia = parseInt(p[2], 10);
+          if (!anio || mes < 1 || mes > 12 || dia < 1 || dia > 31) return null;
+          var ms = Date.UTC(anio, mes - 1, dia);
+          var f = new Date(ms);
+          if (f.getUTCFullYear() !== anio || f.getUTCMonth() !== mes - 1 || f.getUTCDate() !== dia) return null;
+          return Math.round(ms / 86400000);
+        }
+        function diasDesde(iso, hoyDia) {
+          var d = diaNumero(iso);
+          return d === null ? null : hoyDia - d;
+        }
+        function ultimoAbono(c) {
+          var mejor = null;
+          (c.abonos || []).forEach(function (a) {
+            var d = diaNumero(a && a.fecha);
+            if (d !== null && (!mejor || d > mejor.dia)) mejor = { fecha: a.fecha, dia: d };
+          });
+          return mejor;
+        }
+        function fechaCompra(c) {
+          if (diaNumero(c.fecha) !== null) return c.fecha;
+          var mejor = null;
+          (c.cargos || []).forEach(function (g) {
+            var d = diaNumero(g && g.fecha);
+            if (d !== null && (!mejor || d < mejor.dia)) mejor = { fecha: g.fecha, dia: d };
+          });
+          return mejor ? mejor.fecha : "";
+        }
+        function textoDias(dias) {
+          if (dias === null) return "sin fecha registrada";
+          if (dias <= 0) return "hoy";
+          if (dias === 1) return "hace 1 día";
+          return "hace " + dias + " días";
+        }
+        function filaResumen(nombre, detalle, monto, etiquetaMonto, numero) {
+          return '<div class="resumen-fila">' +
+            (numero ? '<span class="resumen-numero" aria-hidden="true">' + numero + '</span>' : '') +
+            '<div style="flex:1 1 auto;min-width:0"><div class="resumen-nombre">' + esc(nombre || "Sin nombre") + '</div>' +
+            '<div class="resumen-detalle">' + detalle + '</div></div>' +
+            '<div class="resumen-monto">' + dinero(monto) +
+              (etiquetaMonto ? '<small>' + etiquetaMonto + '</small>' : '') +
+            '</div></div>';
+        }
+        function bloqueResumen(titulo, ayuda, contenido) {
+          return '<section class="resumen-bloque"><h2>' + titulo + '</h2>' +
+            '<p class="resumen-ayuda">' + ayuda + '</p>' + contenido + '</section>';
+        }
+        function renderResumen() {
+          var caja = $("vistaResumen");
+          if (!caja) return;
+          if (clientes.length === 0) {
+            caja.innerHTML = bloqueResumen(
+              "Resumen",
+              "Aquí verás a quién cobrar, quién debe más y los abonos recientes.",
+              '<p class="resumen-vacio">Todavía no hay clientes. Cuando agregues clientes de tus hojitas, este resumen se llenará solo.</p>'
+            );
+            return;
+          }
+          var hoyDia = diaNumero(hoyISO());
+          var conSaldo = clientes.filter(function (c) { return saldoDe(c) > 0; }).map(function (c) {
+            return { cliente: c, saldo: saldoDe(c), ultimo: ultimoAbono(c) };
+          }).sort(function (a, b) {
+            if (b.saldo !== a.saldo) return b.saldo - a.saldo;
+            return String(a.cliente.nombre || "").localeCompare(String(b.cliente.nombre || ""), "es");
+          });
+
+          var ruta = conSaldo.length ? conSaldo.map(function (x, i) {
+            var detalle = x.ultimo
+              ? "Último abono: " + fechaBonita(x.ultimo.fecha) + " (" + textoDias(hoyDia - x.ultimo.dia) + ")"
+              : "Sin abonos registrados";
+            return filaResumen(x.cliente.nombre, detalle, x.saldo, "saldo", i + 1);
+          }).join("") : '<p class="resumen-vacio">Nadie tiene saldo pendiente. ¡Cartera al día!</p>';
+
+          var top = conSaldo.slice(0, 3);
+          var quienDebeMas = top.length ? top.map(function (x, i) {
+            return filaResumen(x.cliente.nombre, "Saldo por pagar de este cliente", x.saldo, "saldo", i + 1);
+          }).join("") : '<p class="resumen-vacio">Nadie debe nada por ahora. ¡Muy bien!</p>';
+
+          var atrasados = conSaldo.map(function (x) {
+            var referencia = x.ultimo ? x.ultimo.fecha : fechaCompra(x.cliente);
+            var dias = diasDesde(referencia, hoyDia);
+            return { cliente: x.cliente, saldo: x.saldo, ultimo: x.ultimo, referencia: referencia, dias: dias };
+          }).filter(function (x) {
+            return x.dias === null || x.dias >= 14;
+          }).sort(function (a, b) {
+            var da = a.dias === null ? -1 : a.dias;
+            var db = b.dias === null ? -1 : b.dias;
+            if (db !== da) return db - da;
+            return b.saldo - a.saldo;
+          });
+          var sinAbono = atrasados.length ? atrasados.map(function (x) {
+            var detalle = x.ultimo
+              ? "Último abono: " + fechaBonita(x.ultimo.fecha) + " (" + textoDias(x.dias) + ")"
+              : "Sin abonos registrados" + (x.referencia
+                  ? " · Compró el " + fechaBonita(x.referencia) + " (" + textoDias(x.dias) + ")"
+                  : " · Sin fecha de compra registrada");
+            return filaResumen(x.cliente.nombre, detalle, x.saldo, "saldo", 0);
+          }).join("") : '<p class="resumen-vacio">Nadie lleva 14 días o más sin abonar. ¡Buen ritmo de cobro!</p>';
+
+          var abonosSemana = [];
+          clientes.forEach(function (c) {
+            (c.abonos || []).forEach(function (a) {
+              var dias = diasDesde(a && a.fecha, hoyDia);
+              /* Últimos 7 días: de hoy hacia atrás, incluye el abono de hace 7 días. */
+              if (dias !== null && dias >= 0 && dias <= 7) {
+                abonosSemana.push({ cliente: c, abono: a, dias: dias });
+              }
+            });
+          });
+          abonosSemana.sort(function (a, b) {
+            if (a.dias !== b.dias) return a.dias - b.dias;
+            return String(a.cliente.nombre || "").localeCompare(String(b.cliente.nombre || ""), "es");
+          });
+          var semana = abonosSemana.length ? abonosSemana.map(function (x) {
+            var detalle = fechaBonita(x.abono.fecha) + " (" + textoDias(x.dias) + ")" +
+              (x.abono.nota ? " · " + esc(x.abono.nota) : "");
+            return filaResumen(x.cliente.nombre, detalle, x.abono.monto, "abono", 0);
+          }).join("") : '<p class="resumen-vacio">Todavía no hay abonos en los últimos 7 días. Cuando registres uno, aparecerá aquí.</p>';
+
+          caja.innerHTML =
+            bloqueResumen("Ruta de cobro de hoy",
+              conSaldo.length === 1
+                ? "1 cliente con saldo pendiente, del que más debe al que menos."
+                : conSaldo.length + " clientes con saldo pendiente, del que más debe al que menos.",
+              ruta) +
+            bloqueResumen("Quién debe más", "Los 3 saldos más altos, cada uno por separado.", quienDebeMas) +
+            bloqueResumen("Sin abono hace tiempo",
+              "Clientes con saldo que llevan 14 días o más sin abonar, o que aún no registran ningún abono.",
+              sinAbono) +
+            bloqueResumen("Abonos de esta semana",
+              abonosSemana.length === 1
+                ? "1 abono en los últimos 7 días."
+                : abonosSemana.length + " abonos en los últimos 7 días.",
+              semana);
+        }
+        function mostrarVista(nombre) {
+          vistaActual = nombre === "resumen" ? "resumen" : "clientes";
+          var esResumen = vistaActual === "resumen";
+          $("btnVistaClientes").setAttribute("aria-pressed", esResumen ? "false" : "true");
+          $("btnVistaResumen").setAttribute("aria-pressed", esResumen ? "true" : "false");
+          $("vistaResumen").hidden = !esResumen;
+          $("herramientasClientes").hidden = esResumen;
+          lista.hidden = esResumen;
+          vacio.hidden = esResumen;
+          $("respaldoCartera").hidden = esResumen;
+          $("btnNuevo").hidden = esResumen;
+          if (esResumen) renderResumen();
+        }
+        $("btnVistaClientes").addEventListener("click", function () { mostrarVista("clientes"); });
+        $("btnVistaResumen").addEventListener("click", function () { mostrarVista("resumen"); });
+
         /* ---------- Render ---------- */
         function clientesVisibles() {
           var q = busqueda.trim().toLowerCase();
@@ -1033,6 +1243,7 @@
           $("statClientesBig").textContent = clientes.length + (clientes.length === 1 ? " cliente" : " clientes");
           $("statConSaldo").textContent = conSaldo;
           $("statSaldados").textContent = clientes.length - conSaldo;
+          renderResumen();
 
           var visibles = clientesVisibles();
           if (clientes.length === 0) {
